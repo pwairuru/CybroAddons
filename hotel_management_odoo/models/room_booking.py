@@ -1149,6 +1149,14 @@ class RoomBooking(models.Model):
             'state': 'check_in', 'is_checkin': True,
             'actual_checkout_date': False,
         })
+        # invoice_status is non-stored so the stored room-line
+        # locked flag won't recompute on its own (same staleness
+        # _do_checkout flushes against). Recompute here, otherwise
+        # the lines stay locked after a reopen with no posted
+        # invoice and reception can no longer edit rates.
+        self.flush_recordset()
+        self.invalidate_recordset(['invoice_status'])
+        self.room_line_ids._compute_locked()
         self.message_post(body="Checkout reversed; back to Check-In.")
         return True
 

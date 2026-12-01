@@ -1080,7 +1080,10 @@ class HotelRateEngine(models.AbstractModel):
         booking line's receptionist-negotiated nightly rent), the folio
         posts that price instead of the engine rate so the guest is
         billed what was quoted. The negotiation delta is folded into
-        the snapshot adjustment for audit.
+        the snapshot adjustment for audit. Reposts reuse existing
+        lines (dedup) and reprice unlocked, uninvoiced ones to the
+        current quote, so a second checkout after reopen bills the
+        edited rent instead of the first-posted price.
         """
         nights = self.check_stay(room_template_id, date_from, date_to,
                                  plan_id, pax=pax, adults=adults,
@@ -1181,8 +1184,18 @@ class HotelRateEngine(models.AbstractModel):
             if dup:
                 lines |= dup
                 line = dup
-                if (bands_by_day[day] or orphan) and \
-                        float(line.price_unit or 0.0) != base_price:
+                # A repost (typically a second checkout after reopen)
+                # must honour the current booking quote, not just the
+                # first-posted price: without this the folio keeps the
+                # old rent for pure-room nights (no itemized bands) and
+                # the new invoice bills the old total. Only
+                # booking-driven posts reprice (locked_unit_price
+                # given); engine-only posts (night audit / wizard)
+                # keep the existing line so folio-side edits survive
+                # them.
+                if float(line.price_unit or 0.0) != float(base_price) \
+                        and locked_unit_price is not None \
+                        and float(locked_unit_price) > 0.0:
                     if (not line.locked) and (not line.invoiced_qty) \
                             and folio.state == 'open':
                         old_price = float(line.price_unit or 0.0)
@@ -1208,13 +1221,16 @@ class HotelRateEngine(models.AbstractModel):
                             })
                         folio.message_post(body=(
                             "Base charge repriced %.2f -> %.2f on %s "
-                            "(itemized repost)."
+                            "(repost)."
                             % (old_price, base_price, day)))
-                    else:
+                    elif (bands_by_day[day] or orphan):
                         raise ValidationError(
                             "Folio %s line %s is locked/invoiced/settled; "
                             "cannot reprice folded base charge for "
                             "itemized repost." % (folio.id, line.id))
+                    # Otherwise the billed/locked line keeps its posted
+                    # price: never silently reprice billed money, never
+                    # block the checkout either.
             else:
                 line = charge.post_charge(
                     folio.id, product.id, 1, base_price,
