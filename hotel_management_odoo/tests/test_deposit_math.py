@@ -108,6 +108,54 @@ class TestDepositMath(TransactionCase):
         self.assertEqual(move.payment_state, 'partial')
         self.assertTrue(dep.move_id, "reversal must exist")
 
+    def test_bill_due_before_invoice_not_zero(self):
+        """The printed bill shows the quoted total, not invoice residual.
+
+        Before an invoice exists the invoice residual is zero, which
+        used to print "Balance Due 0" while the guest still owed the
+        stay minus their deposit.
+        """
+        booking = self._booking()
+        booking.action_take_deposit(5000.0)
+        booking.invalidate_recordset()
+        total = booking.get_bill_summary_total()
+        self.assertGreater(total, 5000.0)
+        self.assertEqual(booking.amount_due, 0.0)
+        self.assertAlmostEqual(booking.get_bill_deposits_total(), 5000.0,
+                               places=2)
+        self.assertAlmostEqual(booking.get_bill_balance_due(),
+                               total - 5000.0, places=2)
+
+    def test_bill_deposits_visible_after_invoice_nets(self):
+        """Applied deposits stay on the bill after their reversal.
+
+        The liability reversal removes the deposit from deposit_total
+        (already netted in the invoice residual), but the guest receipt
+        must still show the cash; the printed due remains bill total
+        less cash received.
+        """
+        booking = self._booking()
+        dep = booking.action_take_deposit(5000.0)
+        folio = self._folio(booking)
+        self._charge_post_settle(folio, 20000.0, booking)
+        booking.invalidate_recordset()
+        self.assertTrue(dep.move_id, "deposit reversal must exist")
+        self.assertEqual(booking.deposit_total, 0.0)
+        self.assertAlmostEqual(booking.get_bill_deposits_total(), 5000.0,
+                               places=2)
+        self.assertAlmostEqual(booking.get_bill_balance_due(),
+                               booking.get_bill_summary_total() - 5000.0,
+                               places=2)
+
+    def test_folio_bill_renders_printed_balance_due(self):
+        booking = self._booking()
+        booking.action_take_deposit(5000.0)
+        html, _ = self.env['ir.actions.report']._render_qweb_html(
+            'hotel_management_odoo.action_report_booking_folio_bill',
+            booking.ids)
+        text = html.decode() if isinstance(html, bytes) else html
+        self.assertIn('Balance Due (net of deposits)', text)
+
     def test_multiple_deposits_add_up(self):
         booking = self._booking()
         booking.action_take_deposit(5000.0)

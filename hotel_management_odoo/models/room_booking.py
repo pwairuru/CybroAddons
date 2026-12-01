@@ -518,6 +518,34 @@ class RoomBooking(models.Model):
             else:
                 record.invoice_status = 'no_invoice'
 
+    def get_bill_deposits_total(self):
+        """Deposits collected toward this booking's printed bill.
+
+        Includes applied deposits even after their liability reversal
+        already netted the invoice, so the guest can trace the cash on
+        the bill. Refunded, cancelled and forfeited deposits no longer
+        stand against the bill and drop out. Display only: amount_paid
+        already includes this cash, so never subtract it from Total.
+        """
+        self.ensure_one()
+        return sum(
+            d.amount for d in self._get_folios().mapped('deposit_ids')
+            if d.payment_move_id and d.state in ('draft', 'applied'))
+
+    def get_bill_balance_due(self):
+        """Balance due as printed on the combined/folio bill.
+
+        The printed Total is the quoted lines plus settled POS, not the
+        residual of posted invoices. Before invoicing that residual is
+        zero, so using it made the bill say "Balance Due 0" while the
+        guest still owed the stay (or the stay minus deposits). Cash
+        actually received is amount_paid (invoice payments plus
+        collected deposits), so the printed due is Total - paid,
+        floored at zero for overpayments.
+        """
+        self.ensure_one()
+        return max(0.0, self.get_bill_summary_total() - self.amount_paid)
+
     @api.depends('partner_id', 'company_id')
     def _compute_pricelist_id(self):
         """Computes PriceList (search only; creation happens in
